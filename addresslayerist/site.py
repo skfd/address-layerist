@@ -45,7 +45,7 @@ def build_site(cfg):
         "{{ATTRIBUTION}}": cfg.attribution,
         "{{POINT_COUNT}}": point_count,
         "{{BUILD_DATE}}": build_date,
-        "{{DATA_DATE}}": _data_date(cfg, build_date),
+        "{{DATA_DATE}}": _data_date(cfg, meta, build_date),
         "{{PAGES_URL}}": cfg.pages_url,
         "{{VECTOR_URL}}": f"{cfg.pages_url}/tiles/vector/{{z}}/{{x}}/{{y}}.pbf",
         "{{RASTER_URL}}": f"{cfg.pages_url}/tiles/raster/{{z}}/{{x}}/{{y}}.png",
@@ -113,8 +113,16 @@ def _center(meta):
     return 0.0, 0.0
 
 
-def _data_date(cfg, fallback):
-    """Date (YYYY-MM-DD) of the source snapshot, from the newest dated file."""
+def _data_date(cfg, meta, fallback):
+    """Date (YYYY-MM-DD) of the source snapshot the tiles were built from.
+
+    Slim records it from the input filename, which is the only thing that knows
+    what was actually slimmed: since the addressvault migration the input lives
+    outside the city repo, so a repo-local ``data/`` may still hold older dumps.
+    Scanning those is kept only as a fallback for meta written before this.
+    """
+    if meta.get("data_date"):
+        return meta["data_date"]
     if os.path.isdir(cfg.data_dir):
         dated = sorted(
             f for f in os.listdir(cfg.data_dir)

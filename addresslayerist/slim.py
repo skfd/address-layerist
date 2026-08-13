@@ -24,12 +24,15 @@ resolves it once.
 `name` is the label text, not a bare housenumber: a unit, when present, leads it
 ("3-2280") so a townhouse block doesn't read as one number repeated. See label.py.
 
-The meta sidecar records the feature count and lon/lat bbox (the site uses the
-bbox midpoint to centre its preview map).
+The meta sidecar records the feature count, the lon/lat bbox (the site uses the
+bbox midpoint to centre its preview map) and the source snapshot's date, taken
+from the input filename -- the site quotes that date, so it has to describe the
+file actually slimmed rather than whatever dated dumps sit in the city repo.
 """
 
 import json
 import os
+import re
 
 import ijson
 
@@ -51,6 +54,18 @@ _CANON_SUFFIX = "suffix"
 # Slim should keep ~every feature; only geometry-less / out-of-range points drop.
 # Replaces per-city absolute count bounds with a source-relative sanity check.
 MIN_KEEP_RATIO = 0.95
+
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _source_date(src_path):
+    """The ISO date in the input filename (``<slug>-2026-08-12.geojson``), or "".
+
+    A --input override may be named anything, so an undated name is fine: the
+    site falls back to its own guess when meta carries no date.
+    """
+    match = _DATE_RE.search(os.path.basename(src_path))
+    return match.group(0) if match else ""
 
 
 def _property_map(cfg):
@@ -124,6 +139,9 @@ def slim(cfg, src_path):
                 print(f"  {count:,} features ...")
 
     meta = {"count": count}
+    data_date = _source_date(src_path)
+    if data_date:
+        meta["data_date"] = data_date
     if count:
         meta.update(min_lon=min_lon, min_lat=min_lat,
                     max_lon=max_lon, max_lat=max_lat)
