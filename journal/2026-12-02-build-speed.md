@@ -26,8 +26,13 @@ same overwrite case the scheduled run has. Publish (~2 min) and the vault pull
 are unchanged and were not run.
 
 Oakville (71k addresses): vector 14 s, raster 59 s. Guelph (56k): vector
-10 s, raster 89 s; that was before the pool threshold dropped from 2,000 to
-500 tiles, when its z17 still rendered on one core in 21 s.
+10 s, raster 58 s (89 s before the pool threshold dropped from 2,000 to 500
+tiles, when its z17 still rendered on one core in 21 s).
+
+The live entry point, `python run.py build` (slim + vector + raster + site,
+spawn workers re-importing run.py), took 267 s for Toronto from the Dec 1 vault
+file. The slim it wrote is byte-identical to production's, and so are both
+tile trees.
 
 ## Individual measurements behind the choices
 

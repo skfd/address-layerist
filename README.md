@@ -141,7 +141,7 @@ racing or erroring).
   writes on WSL's own disk (a per-process `/tmp` stage), the one `.mbtiles` is
   copied out, and it is exploded into `{z}/{x}/{y}.pbf` on the Windows side with
   sqlite3 and threads. Small files and SQLite pages over the 9P share are what
-  made Toronto's vector step take ~26 min. It now takes 77 s, and the tiles are
+  made Toronto's vector step take ~26 min. It now takes about a minute, and the tiles are
   the same bytes. `metadata.json` is tippecanoe's metadata table now, where it
   used to be tile-join's recount; nothing reads it.
 - **Tiles render in a process pool; placement stays serial** (`raster.py`).

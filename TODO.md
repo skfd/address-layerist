@@ -108,6 +108,11 @@ journal/2026-12-02-build-speed.md.
 - **Place the zooms concurrently.** Toronto's placement is serial and takes
   ~61 s at z17, ~20 s at z18 and ~8 s at z19. Running z18 and z19 alongside z17
   would save about 30 s.
+- **A killed render worker hangs the build.** `multiprocessing.Pool` waits
+  forever if a worker process dies outright, for example from an OOM kill. A
+  Python exception still propagates normally. The scheduled task's 2 h limit
+  is the backstop. Switching to `concurrent.futures.ProcessPoolExecutor`, which
+  raises `BrokenProcessPool` instead of hanging, would fix it.
 - **toronto-streets-layer/src/vector.py** has its own copy of the old WSL code
   (tippecanoe on /mnt/c, tile-join -e, cp -r) and the same ~25 min cost. The
   fix there is the same as here. It is a sibling repo, so it waits for a
