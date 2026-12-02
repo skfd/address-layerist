@@ -146,8 +146,9 @@ MAX_COMPLEX_PASSES = 6
 _COMPLEX_SEP = "\x00"
 
 # Below this many tiles a zoom is rendered in-process: starting the pool costs
-# a second or two, which is more than a sparse completion zoom takes to draw.
-POOL_MIN_TILES = 2000
+# a second or two, about what ~150 labelled tiles take to draw.  At 2000,
+# Guelph's z17 (1,495 tiles) spent 21 s on one core.
+POOL_MIN_TILES = 500
 
 _index_cache = {}
 
