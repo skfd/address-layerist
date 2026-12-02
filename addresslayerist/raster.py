@@ -53,8 +53,10 @@ indirection through the anchor label.  See _place_complexes.
 import hashlib
 import json
 import math
+import multiprocessing
 import os
 import shutil
+import time
 from collections import defaultdict
 
 from PIL import Image, ImageDraw, ImageFont
@@ -143,6 +145,10 @@ MAX_COMPLEX_PASSES = 6
 # leading number and mis-firing on real streets like "16 MILE DR".
 _COMPLEX_SEP = "\x00"
 
+# Below this many tiles a zoom is rendered in-process: starting the pool costs
+# a second or two, which is more than a sparse completion zoom takes to draw.
+POOL_MIN_TILES = 2000
+
 _index_cache = {}
 
 
@@ -220,7 +226,9 @@ def build_raster(cfg):
     # the last tile a client fetches, so what is unreadable there is unreadable
     # everywhere.  See audit.py.
     deepest = max(cfg.raster_zooms, default=None)
-    counts = {z: _render_zoom(cfg, slim_path, z, fonts[z], street_font, label_zooms)
+    workers = cfg.worker_count
+    counts = {z: _render_zoom(cfg, slim_path, z, fonts[z], street_font, label_zooms,
+                              workers)
               for z in cfg.raster_zooms if z != deepest}
     if deepest is None:
         return counts
@@ -240,8 +248,8 @@ def build_raster(cfg):
     out_dir = os.path.join(cfg.raster_tile_dir, str(deepest))
     print(f"Raster z{deepest}: rendering tiles (labels={labelled}) ...")
     counts[deepest] = _render_tiles(points, placements, fonts[deepest], street_font,
-                                    labelled, markers, out_dir)
-    counts.update(_render_completion(cfg, levels, street_font, rows))
+                                    labelled, markers, out_dir, workers=workers)
+    counts.update(_render_completion(cfg, levels, street_font, rows, workers))
     # Every zoom has now been rendered, so anything else under the tile root is
     # from a build that wanted a zoom this one does not.
     _prune_zooms(cfg, set(counts))
@@ -308,7 +316,7 @@ def _completion_levels(cfg, slim_path, base_points, base_placements):
     return levels
 
 
-def _render_completion(cfg, levels, street_font, rows):
+def _render_completion(cfg, levels, street_font, rows, workers=1):
     """Render each completion zoom's own tiles; return {zoom: tile_count}.
 
     Only ``level.cells`` is written -- the tiles holding the addresses this zoom
@@ -329,7 +337,7 @@ def _render_completion(cfg, levels, street_font, rows):
         counts[level.zoom] = _render_tiles(
             level.points, level.placements, level.fonts, street_font,
             draw_street=True, markers=markers, out_dir=out_dir,
-            only=level.cells,
+            only=level.cells, workers=workers,
         )
         for i in level.rescued[:_COMPLETION_REPORT_LIMIT]:
             _lon, _lat, number, unit, street = rows[i]
@@ -353,10 +361,12 @@ def _place_zoom(cfg, slim_path, zoom, fonts, labelled):
         return points, [None] * len(points), rows
 
     print(f"Raster z{zoom}: placing {len(points):,} labels ...")
+    started = time.perf_counter()
     points, placements, stats, crowded = _place_complexes(points, complexes, fonts)
     print(f"Raster z{zoom}: placed inner={stats['inner']:,} "
           f"leadered={stats['leadered']:,} dropped={stats['dropped']:,} "
-          f"(shrunk={stats['shrunk']:,}) of {len(points):,}")
+          f"(shrunk={stats['shrunk']:,}) of {len(points):,} "
+          f"in {time.perf_counter() - started:.1f}s")
     if crowded:
         short = sum(1 for c in complexes if c and c[0] in crowded)
         print(f"Raster z{zoom}: {len(crowded):,} crowded complexes drawn as "
@@ -365,7 +375,7 @@ def _place_zoom(cfg, slim_path, zoom, fonts, labelled):
 
 
 def _render_tiles(points, placements, fonts, street_font, draw_street, markers,
-                  out_dir, only=None):
+                  out_dir, only=None, workers=1):
     """Bucket placed points into tiles and write the PNGs; return the count.
 
     Tiles that hold nothing but a marker are still written: a union outline can
@@ -373,27 +383,98 @@ def _render_tiles(points, placements, fonts, street_font, draw_street, markers,
     worse than none.  ``only`` restricts writing to a set of tile keys, which is
     how a completion zoom ships just the ground it was added for; the base zooms
     pass nothing and are rendered whole.
+
+    Placement is global and already done, so every tile is now independent:
+    what it draws is fixed by its own entries, in the order bucketing gave them.
+    That is what lets ``workers`` processes draw them in parallel and still
+    write the same bytes one process would -- see _render_columns.
     """
     tiles = defaultdict(list)
     for (gx, gy, text, st), placement in zip(points, placements):
         _bucket_point(tiles, gx, gy, text, st, placement, fonts)
 
     keys = (set(tiles) if only is None else set(only)) | set(markers)
-    made_dirs = set()
-    for key in keys:
-        img = _render_tile(tiles.get(key, ()), fonts, street_font,
-                           draw_street=draw_street, markers=markers.get(key, ()))
-        tdir = os.path.join(out_dir, str(key[0]))
-        if tdir not in made_dirs:
-            os.makedirs(tdir, exist_ok=True)
-            made_dirs.add(tdir)
-        img.save(os.path.join(tdir, f"{key[1]}.png"), optimize=True)
+    columns = defaultdict(list)
+    for tx, ty in sorted(keys):
+        columns[tx].append((ty, tiles.get((tx, ty), ()), markers.get((tx, ty), ())))
+    jobs = [(os.path.join(out_dir, str(tx)), column)
+            for tx, column in columns.items()]
+
+    started = time.perf_counter()
+    if workers > 1 and len(keys) >= POOL_MIN_TILES:
+        used = min(workers, len(jobs))
+        written = _render_columns(jobs, _font_spec(fonts, street_font), draw_street,
+                                  used)
+    else:
+        used = 1
+        written = sum(_render_column(job, fonts, street_font, draw_street)
+                      for job in jobs)
+    if written != len(keys):
+        raise RuntimeError(f"Rendered {written:,} tiles of {len(keys):,} planned "
+                           f"under {out_dir}")
+    print(f"Raster z{os.path.basename(out_dir)}: rendered {len(keys):,} tiles in "
+          f"{time.perf_counter() - started:.1f}s "
+          f"({used} worker{'' if used == 1 else 's'})")
 
     stale = _prune_tiles(out_dir, keys)
     if stale:
         print(f"Raster z{os.path.basename(out_dir)}: removed {stale:,} stale tiles "
               f"an earlier build left behind")
     return len(keys)
+
+
+def _render_column(job, fonts, street_font, draw_street):
+    """Draw and write one tile column (``<out_dir>/<x>/``); return its count."""
+    tdir, column = job
+    os.makedirs(tdir, exist_ok=True)
+    for ty, entries, tile_markers in column:
+        img = _render_tile(entries, fonts, street_font,
+                           draw_street=draw_street, markers=tile_markers)
+        img.save(os.path.join(tdir, f"{ty}.png"), optimize=True)
+    return len(column)
+
+
+def _font_spec(fonts, street_font):
+    """What a worker needs to rebuild the fonts: (size, path) pairs.
+
+    A FreeType font is a handle on an open file and is not sent between
+    processes; its path and size are, and loading them again draws the same
+    glyphs.
+    """
+    return (tuple((size, font.path) for size, font in sorted(fonts.items())),
+            (street_font.path, street_font.size))
+
+
+_worker_fonts = {}
+
+
+def _worker_render(args):
+    """Pool entry point: one column, with the fonts loaded once per process."""
+    spec, draw_street, job = args
+    loaded = _worker_fonts.get(spec)
+    if loaded is None:
+        labels, (street_path, street_size) = spec
+        loaded = ({size: ImageFont.truetype(path, size) for size, path in labels},
+                  ImageFont.truetype(street_path, street_size))
+        _worker_fonts[spec] = loaded
+    fonts, street_font = loaded
+    return _render_column(job, fonts, street_font, draw_street)
+
+
+def _render_columns(jobs, spec, draw_street, workers):
+    """Render tile columns across a process pool; return the tile count.
+
+    Work is split by column, so each process owns whole directories and no two
+    write the same file.  The heaviest columns go first, so one dense strip of
+    downtown is not what is left running alone at the end.  ``spawn`` is
+    explicit: it is the only start method on Windows, and naming it keeps a
+    Linux run from forking a parent that holds a whole zoom's placement.
+    """
+    ordered = sorted(jobs, key=lambda job: -sum(len(e) + 1 for _, e, _ in job[1]))
+    ctx = multiprocessing.get_context("spawn")
+    with ctx.Pool(workers) as pool:
+        return sum(pool.imap_unordered(
+            _worker_render, ((spec, draw_street, job) for job in ordered)))
 
 
 def _prune_tiles(out_dir, keys):
@@ -477,13 +558,14 @@ def font_ladder(cfg, zoom):
     return (base, *(s for s in FONT_SIZE_LADDER if s < base))
 
 
-def _render_zoom(cfg, slim_path, zoom, fonts, street_font, label_zooms):
+def _render_zoom(cfg, slim_path, zoom, fonts, street_font, label_zooms, workers=1):
     """Read, place and render one whole zoom of the main layer."""
     label = zoom in label_zooms
     points, placements, _rows = _place_zoom(cfg, slim_path, zoom, fonts, label)
     out_dir = os.path.join(cfg.raster_tile_dir, str(zoom))
     print(f"Raster z{zoom}: rendering tiles (labels={label}) ...")
-    return _render_tiles(points, placements, fonts, street_font, label, {}, out_dir)
+    return _render_tiles(points, placements, fonts, street_font, label, {}, out_dir,
+                         workers=workers)
 
 
 def _read_points(slim_path, zoom):

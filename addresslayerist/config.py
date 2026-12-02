@@ -73,6 +73,10 @@ class Config:
     raster_font_sizes: dict = field(default_factory=dict)
     mvt_extra: dict = field(default_factory=dict)  # extra source prop -> short key
     expected_min: int = 0                # optional absolute floor for slim count
+    # Processes for raster rendering and threads for writing vector tiles; 0 is
+    # one fewer than the machine has cores. $ADDRESSLAYERIST_WORKERS overrides
+    # it for a single run. 1 renders in-process, exactly as before the pool.
+    workers: int = 0
 
     project_dir: str = field(default_factory=os.getcwd)
 
@@ -96,6 +100,15 @@ class Config:
     @property
     def override_assets_dir(self):
         return os.path.join(self.project_dir, "assets")
+
+    @property
+    def worker_count(self):
+        """How many workers to use: env override, else ``workers``, else auto."""
+        env = os.environ.get("ADDRESSLAYERIST_WORKERS", "").strip()
+        n = int(env) if env else self.workers
+        if n <= 0:
+            n = (os.cpu_count() or 2) - 1
+        return max(1, n)
 
     @property
     def mbtiles_path(self):
@@ -247,5 +260,6 @@ def load(path="layer.toml", project_dir=None):
                            for z, s in layer.get("raster_font_sizes", {}).items()},
         mvt_extra=layer.get("mvt_extra", {}),
         expected_min=layer.get("expected_min", 0),
+        workers=int(layer.get("workers", 0)),
         project_dir=project_dir,
     )
