@@ -93,6 +93,26 @@ as the source problem it is.
   the most it can), but the detail layer makes it sharper: a mapper who follows
   a marker box from z19 into z20 crosses that boundary deliberately, and the
   same building can read "13" on one side of it and "13-3025" on the other.
+
+## Build speed, parked (2026-12-02)
+
+What is left after the pool and the WSL fix. Numbers are in
+journal/2026-12-02-build-speed.md.
+
+- **Skip tiles whose content did not change.** Parked. The raster render now
+  takes about 2.5 min for Toronto, so a manifest of per-tile content hashes
+  would save little of it. It would also add a way for a stale tile to survive:
+  the hash would have to cover the engine code, the fonts and every drawing
+  constant. A cheap first step is to measure what share of tiles change from
+  day to day.
+- **Place the zooms concurrently.** Toronto's placement is serial and takes
+  ~61 s at z17, ~20 s at z18 and ~8 s at z19. Running z18 and z19 alongside z17
+  would save about 30 s.
+- **toronto-streets-layer/src/vector.py** has its own copy of the old WSL code
+  (tippecanoe on /mnt/c, tile-join -e, cp -r) and the same ~25 min cost. The
+  fix there is the same as here. It is a sibling repo, so it waits for a
+  decision.
+
 ## The build never deleted tiles (done, 2026-08-17)
 
 Rendering writes into the published tree and `publish` snapshots whatever is on

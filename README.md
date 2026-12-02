@@ -137,6 +137,20 @@ racing or erroring).
   a lattice that reads as debug output. With a sparse completion zoom the box is
   load-bearing rather than decorative: it is how a mapper knows which of the
   deeper tiles exist, since the rest of that zoom is 404.
+- **Only big files cross the WSL boundary** (`vector.py`). tippecanoe reads and
+  writes on WSL's own disk (a per-process `/tmp` stage), the one `.mbtiles` is
+  copied out, and it is exploded into `{z}/{x}/{y}.pbf` on the Windows side with
+  sqlite3 and threads. Small files and SQLite pages over the 9P share are what
+  made Toronto's vector step take ~26 min. It now takes 77 s, and the tiles are
+  the same bytes. `metadata.json` is tippecanoe's metadata table now, where it
+  used to be tile-join's recount; nothing reads it.
+- **Tiles render in a process pool; placement stays serial** (`raster.py`).
+  Placement is global per zoom, so labels across seams agree. After it, each
+  tile depends only on its own entries, so columns of tiles go to `workers`
+  processes (`[layer] workers`, or `$ADDRESSLAYERIST_WORKERS`; default is
+  cores - 1; `1` means in-process). The output is byte-identical to a serial
+  render. This was checked on every Toronto, Oakville and Guelph tile.
+  Measurements are in `journal/2026-12-02-build-speed.md`.
 
 ## Requirements
 
