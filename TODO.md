@@ -113,10 +113,17 @@ journal/2026-12-02-build-speed.md.
   Python exception still propagates normally. The scheduled task's 2 h limit
   is the backstop. Switching to `concurrent.futures.ProcessPoolExecutor`, which
   raises `BrokenProcessPool` instead of hanging, would fix it.
-- **toronto-streets-layer/src/vector.py** has its own copy of the old WSL code
-  (tippecanoe on /mnt/c, tile-join -e, cp -r) and the same ~25 min cost. The
-  fix there is the same as here. It is a sibling repo, so it waits for a
-  decision.
+- **The sibling layers' WSL code: done, 2026-12-02.** The 12 layers that use
+  layer-kit now call `layerkit.wsl.tippecanoe` and `layerkit.mbtiles.explode`.
+  toronto-waterways-layer does not use the kit and keeps its own copy. Every
+  layer's tiles were checked byte-identical against its live build, or for
+  waterways against the old code on the same slim. Streets' vector step went
+  from ~25 min to 49 s, toronto-parks' from ~10 min to 27 s, and waterways'
+  from 154 s to 6 s.
+- **Sibling rasters are still serial.** Streets renders z14-z19 on one core
+  in ~12 min, but that job runs monthly. Each layer has its own `raster.py`,
+  so the pool would be written once per layer, or once in layer-kit with
+  per-layer render callbacks.
 
 ## The build never deleted tiles (done, 2026-08-17)
 
